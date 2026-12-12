@@ -618,6 +618,11 @@ public class SpringGardenHelperPlugin extends Plugin {
     if (qualityBox == null) {
       qualityBox = new net.runelite.client.ui.overlay.infobox.InfoBox(itemManager.getImage(CLIENT_IRIT), this) {
         @Override
+        public boolean render() {
+          return near && config.worldQuality();
+        }
+
+        @Override
         public String getText() {
           return quality < 0 ? "?" : String.valueOf(Math.round(quality));
         }
