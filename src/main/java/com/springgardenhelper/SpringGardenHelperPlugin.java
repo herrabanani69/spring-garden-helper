@@ -36,6 +36,9 @@ import net.runelite.client.ui.overlay.OverlayUtil;
     description = "Tells you exactly when to click in the Spring Garden. Made for early-game ironmen training Herblore.",
     tags = {"sorceress", "garden", "spring", "herbs", "sqirk", "thieving"})
 public class SpringGardenHelperPlugin extends Plugin {
+  private static final int GOOD_WORLD = 64;
+  private static final int BAD_WORLD = 70;
+
   @Inject private Client client;
   @Inject private SpringGardenHelperConfig config;
   @Inject private OverlayManager overlayManager;
@@ -97,8 +100,92 @@ public class SpringGardenHelperPlugin extends Plugin {
 
   /** Herbs route: the last move goes from spot 5 to the tile by the herb patch instead of the tree. */
   static final int[] HERB_TILE = {2934, 5474};
+  /** The herb patch itself (you stand on HERB_TILE to pick): the box is drawn here, since you click the herbs. */
+  static final int[] HERB_PATCH = {2934, 5475};
   static final int[][] HERB_PATH = {{2932, 5469}, {2933, 5470}, {2934, 5472}, {2934, 5474}};
   static final int[][] HERB_MID = {{2931, 5469}, {2933, 5470}, {2934, 5471}, {2934, 5473}};
+
+  /** Measured: one click from spot 2 to spot 4 runs past spot 3 without stepping on it. */
+  static final int[][] TWO_TO_4 = {
+    {2924, 5460}, {2924, 5462}, {2925, 5463}, {2925, 5465}, {2925, 5467}, {2925, 5469}, {2926, 5470}, {2928, 5470},
+  };
+  static final int[][] TWO_TO_4_MID = {
+    {2924, 5460}, {2924, 5461}, {2925, 5463}, {2925, 5464}, {2925, 5466}, {2925, 5468}, {2926, 5470}, {2927, 5470},
+  };
+  /**
+   * Measured: clicking the herbs from spot 4 (or from spot 3, which first runs to spot 4) goes straight along the
+   * row at y=5469, not through spot 5 like the separate moves do.
+   */
+  static final int[][] FOUR_TO_HERBS = {{2929, 5469}, {2931, 5469}, {2933, 5469}, {2933, 5471}, {2934, 5473}, {2934, 5474}};
+  static final int[][] FOUR_TO_HERBS_MID = {{2929, 5469}, {2930, 5469}, {2932, 5469}, {2933, 5470}, {2934, 5472}, {2934, 5474}};
+
+  /**
+   * To get caught on purpose: the spot to run to as normal, then the tile next to it on that elemental's path to
+   * step onto. Tested for 2961 (one south of spot 4); the others follow the same idea (a loop tile beside a spot).
+   * Elementals with no spot next to their path have none.
+   */
+  static final int[] CATCH_SPOT = {1, -1, 2, -1, -1, 4, 3, 5};
+  static final int[][] CATCH_TILE = {{2922, 5465}, null, {2924, 5459}, null, null, {2928, 5469}, {2925, 5468}, {2931, 5470}};
+  /** The last spot the plan may lead to: the catch spot while one is suggested, otherwise the end of the route. */
+  private int cap = 6;
+
+  /** A one-click move past one or more spots whose real path has been measured. */
+  private static final class Move {
+    final int from;
+    final int to;
+    final int[][] path;
+    final int[][] mid;
+
+    Move(int from, int to, int[][] path, int[][] mid) {
+      this.from = from;
+      this.to = to;
+      this.path = path;
+      this.mid = mid;
+    }
+
+    String key() {
+      return "s" + from + "-" + to;
+    }
+  }
+
+  /**
+   * The skips on the chosen route, farthest first for each starting spot. Only moves whose real path has been
+   * measured are listed: clicking a far spot makes the game pick its own route, which is not always the moves
+   * joined together. (From spot 3 or 4 to the tree it runs along y=5469 and gets seen, so those are left out.)
+   */
+  private java.util.List<Move> allSkips() {
+    int[][][] p = legs(false);
+    int[][][] m = legs(true);
+    java.util.List<Move> all = new java.util.ArrayList<>();
+    if (herbs()) {
+      all.add(new Move(3, 6, concat(LEG_PATH[3], FOUR_TO_HERBS), concat(LEG_MID[3], FOUR_TO_HERBS_MID)));
+      all.add(new Move(4, 6, FOUR_TO_HERBS, FOUR_TO_HERBS_MID));
+    }
+    all.add(new Move(3, 5, joined(p, 3, 2), joined(m, 3, 2)));
+    all.add(new Move(2, 4, TWO_TO_4, TWO_TO_4_MID));
+    // From spot 1 the game runs down the corridor over spot 2 and then takes the 2 -> 4 path (seen up to 2924,5460).
+    all.add(new Move(1, 4, concat(LEG_PATH[1], TWO_TO_4), concat(LEG_MID[1], TWO_TO_4_MID)));
+    all.add(new Move(1, 3, joined(p, 1, 2), joined(m, 1, 2)));
+    all.add(new Move(0, 2, START_TO_2, START_TO_2_MID));
+    return all;
+  }
+
+  private java.util.List<Move> skipsFrom(int s) {
+    java.util.List<Move> out = new java.util.ArrayList<>();
+    for (Move mv : allSkips()) {
+      if (mv.from == s) {
+        out.add(mv);
+      }
+    }
+    return out;
+  }
+
+  private static int[][] concat(int[][] a, int[][] b) {
+    int[][] out = new int[a.length + b.length][];
+    System.arraycopy(a, 0, out, 0, a.length);
+    System.arraycopy(b, 0, out, a.length, b.length);
+    return out;
+  }
 
   /** Set while planning the other route, so both final tiles can show their numbers. */
   private Boolean routeOverride;
@@ -148,8 +235,6 @@ public class SpringGardenHelperPlugin extends Plugin {
   private int lastTick;
   /** Planned tick to click each spot (-1 if it is not part of the plan, e.g. skipped). */
   private final int[] plan = new int[SPOTS.length];
-  /** From which spots skipping is offered: the spots after them lie on the way to the later ones. */
-  private static final int FIRST_SKIP_SPOT = 3;
   private final java.util.Map<Long, Boolean> sight = new java.util.HashMap<>();
   private final Overlay overlay = new SpringOverlay();
 
@@ -163,15 +248,27 @@ public class SpringGardenHelperPlugin extends Plugin {
   @Override
   protected void startUp() {
     overlayManager.add(overlay);
+    overlayManager.add(tutorialPanel);
   }
 
-  /** ::spring herbs or ::spring tree switches the route without opening the settings. */
+  /** ::spring herbs or ::spring tree switches the route without opening the settings; ::spring tutorial restarts it. */
   @Subscribe
   public void onCommandExecuted(net.runelite.api.events.CommandExecuted event) {
+    if ("skip".equalsIgnoreCase(event.getCommand()) && tutorialPhase() != 0) {
+      configManager.setConfiguration("springGardenHelper", "tutorial", false);
+      noteText = null;
+      client.addChatMessage(net.runelite.api.ChatMessageType.GAMEMESSAGE, "",
+          "Spring Garden Helper: tutorial skipped. Restart it any time with ::spring tutorial.", null);
+      return;
+    }
     if (!"spring".equalsIgnoreCase(event.getCommand()) || event.getArguments().length == 0) {
       return;
     }
     String a = event.getArguments()[0].toLowerCase();
+    if (a.startsWith("tut")) {
+      restartTutorial();
+      return;
+    }
     SpringGardenHelperConfig.Route r = a.startsWith("herb") ? SpringGardenHelperConfig.Route.HERBS
         : a.startsWith("tree") || a.startsWith("sq") ? SpringGardenHelperConfig.Route.SQIRK : null;
     if (r == null) {
@@ -189,14 +286,35 @@ public class SpringGardenHelperPlugin extends Plugin {
     }
     tables = null;
     overlayManager.remove(overlay);
+    overlayManager.remove(tutorialPanel);
+    resetWorld();
+    near = false;
+    sight.clear();
+    closeLog();
+  }
+
+  /** A new world has the elementals at other points in their loops: forget what we learned and show "?". */
+  private void resetWorld() {
     for (int i = 0; i < 8; i++) {
       known[i] = false;
       prev[i] = null;
       stuck[i] = false;
       stillTicks[i] = 0;
     }
-    near = false;
-    sight.clear();
+    qualityOffsets = null;
+    qualityAt = -1000;
+    quality = -1;
+    catchElemental = -1;
+    catchQuality = -1;
+  }
+
+  @Subscribe
+  public void onGameStateChanged(net.runelite.api.events.GameStateChanged event) {
+    net.runelite.api.GameState s = event.getGameState();
+    if (s == net.runelite.api.GameState.HOPPING || s == net.runelite.api.GameState.LOGIN_SCREEN
+        || s == net.runelite.api.GameState.CONNECTION_LOST) {
+      resetWorld();
+    }
   }
 
   @Subscribe
@@ -212,6 +330,34 @@ public class SpringGardenHelperPlugin extends Plugin {
     }
     int tick = client.getTickCount();
     lastTick = tick;
+    inside = here.getX() >= 2921;
+    if (inside) {
+      passedGate = true;
+    }
+    // the farewell stays until you next go through the gate
+    if (farewell && !inside) {
+      farewellOutside = true;
+    } else if (farewell && inside && farewellOutside) {
+      farewell = false;
+    }
+    if (pendingWalk) {
+      // Judge the click by the spot it was for: the flag's tile, or, if the flag is on a tile next to it (a click on
+      // the edge of a spot, or on a blocked tile beside it), the spot where you stop.
+      LocalPoint d = client.getLocalDestinationLocation();
+      int idx = d != null ? spotAt(WorldPoint.fromLocal(client, d)) : -1;
+      boolean stopped = tick - clickTick >= 2 && here.equals(lastHere);
+      if (idx < 0 && stopped) {
+        idx = spotAt(here);
+      }
+      if (idx >= 0) {
+        pendingWalk = false;
+        judge(idx, clickTarget, clickCountdown, clickRecentZero, tick);
+      } else if (stopped || tick - clickTick > 20) {
+        pendingWalk = false;
+        note("Please don't click anywhere other than the numbered tiles and the herbs.", Color.RED, tick + 10);
+      }
+    }
+    lastHere = here;
     for (NPC npc : client.getTopLevelWorldView().npcs()) {
       if (npc == null) {
         continue;
@@ -228,37 +374,60 @@ public class SpringGardenHelperPlugin extends Plugin {
         spotIndex = i;
       }
     }
-    // On the way to a spot? Then already work out the move after it, counted from now.
+    // On the way to a spot (also when running over an earlier one)? Then already work out the move after it,
+    // counted from now.
     int base = tick;
     int arrive = 0;
-    if (spotIndex < 0) {
-      LocalPoint dest = client.getLocalDestinationLocation();
-      if (dest != null) {
-        WorldPoint d = WorldPoint.fromLocal(client, dest);
-        for (int i = 1; i < SPOTS.length; i++) {
-          if (same(spot(i), d)) {
-            int a = ticksToArrive(i, here);
-            if (a > 0 && a <= 20) {
-              spotIndex = i;
-              early = true;
-              arrive = a;
-              base = tick + a;
-            }
+    LocalPoint dest = client.getLocalDestinationLocation();
+    if (dest != null) {
+      WorldPoint d = WorldPoint.fromLocal(client, dest);
+      for (int i = 1; i < SPOTS.length; i++) {
+        if (same(spot(i), d) && !same(spot(i), here)) {
+          int a = ticksToArrive(i, here);
+          if (a > 0 && a <= 20) {
+            spotIndex = i;
+            early = true;
+            arrive = a;
+            base = tick + a;
           }
         }
+      }
+    }
+    if (inside || tick - gateClickTick > 40) {
+      gatePending = false;
+    }
+    if (spotIndex < 0 && gatePending) {
+      int a;
+      if (same(GATE, here)) {
+        if (gateTick < 0) {
+          gateTick = tick;
+        }
+        a = gateTick + GATE_TICKS - tick;
+      } else {
+        gateTick = -1;
+        int d = Math.max(Math.abs(GATE[0] - here.getX()), Math.abs(GATE[1] - here.getY()));
+        a = (d + 1) / 2 + GATE_TICKS;
+      }
+      if (a >= 1 && a <= 30) {
+        spotIndex = 0;
+        early = true;
+        arrive = a;
+        base = tick + a;
       }
     }
     countdown = -1;
     targetSpot = -1;
     java.util.Arrays.fill(plan, -1);
     otherFinal = -1;
-    if (spotIndex >= 0 && spotIndex < legCount() && knownCount() == 8) {
+    // heading for a catch: plan only as far as its spot (once past it, plan the route as normal)
+    cap = catchSpot() >= 0 && spotIndex <= catchSpot() ? catchSpot() : SPOTS.length - 1;
+    if (spotIndex >= 0 && spotIndex < legCount() && spotIndex < cap && knownCount() == 8) {
       int[] d = planRoute(spotIndex, base, plan);
       if (d != null) {
         countdown = d[0];
         targetSpot = d[1];
       }
-      if (spotIndex < SPOTS.length - 1) {
+      if (spotIndex < SPOTS.length - 1 && cap == SPOTS.length - 1) {
         // The other route too, for its final tile only.
         int[] other = new int[SPOTS.length];
         routeOverride = !herbs();
@@ -280,8 +449,276 @@ public class SpringGardenHelperPlugin extends Plugin {
       configManager.setConfiguration("springGardenHelper", "route", SpringGardenHelperConfig.Route.SQIRK);
     }
     updateQuality(tick);
+    if (countdown == 0) {
+      lastZeroTick = tick;
+    }
     if (config.sounds() && countdown >= 0 && countdown <= 3) {
       client.playSoundEffect(countdown == 0 ? SOUND_HIGH : SOUND_LOW);
+    }
+    log(tick, here);
+  }
+
+  // ---------- tutorial ----------
+
+  private static final int[] GATE = {2920, 5473};
+  private static final int GATE_ID = 12719;
+  private static final int HERBS_ID = 4979;
+  private static final int TREE_ID = 13405;
+  private static final int TUTORIAL_LOOPS = 5;
+  /** Harvests in phase 2 (catches explained) before the tutorial switches itself off. */
+  private static final int TUTORIAL_END = 6;
+  private final TutorialPanel tutorialPanel = new TutorialPanel();
+  private boolean inside;
+  /** Set once you have been through the gate this session (the "can be turned off" line is only for the first step). */
+  private boolean passedGate;
+  /** Shown after the last tutorial pick, until you go through the gate again. */
+  private boolean farewell;
+  private boolean farewellOutside;
+  /** Picks during which a blue arrow points at the tile to click. */
+  private static final int ARROW_LOOPS = 2;
+  private int lastZeroTick = -100;
+  private boolean pendingWalk;
+  /** You clicked the gate and are on your way in: plan from the start tile already. */
+  private boolean gatePending;
+  private int gateClickTick;
+  /** First tick you stood at the gate (you wait there about 3 ticks while it opens). */
+  private int gateTick = -1;
+  /** Measured: from the first tick at the gate tile to standing on the start tile inside. */
+  private static final int GATE_TICKS = 3;
+  private int clickTick;
+  private WorldPoint lastHere;
+  private int clickTarget;
+  private int clickCountdown;
+  private boolean clickRecentZero;
+  /** How the last click went: "ok", "late", or "early:n" (n = the number shown), or null. */
+  private String lastVerdict;
+  private String noteText;
+  private Color noteColor = Color.WHITE;
+  private int noteUntil;
+
+  private void restartTutorial() {
+    configManager.setConfiguration("springGardenHelper", "tutorialHarvests", 0);
+    configManager.setConfiguration("springGardenHelper", "tutorial", true);
+    passedGate = false;
+    farewell = false;
+    lastVerdict = null;
+    noteText = null;
+    client.addChatMessage(net.runelite.api.ChatMessageType.GAMEMESSAGE, "", "Spring Garden Helper: tutorial restarted.", null);
+  }
+
+  /** The "Restart tutorial" setting works like a button: ticking it restarts the tutorial and unticks itself. */
+  @Subscribe
+  public void onConfigChanged(net.runelite.client.events.ConfigChanged event) {
+    if ("springGardenHelper".equals(event.getGroup()) && "restartTutorial".equals(event.getKey())
+        && "true".equals(event.getNewValue())) {
+      configManager.setConfiguration("springGardenHelper", "restartTutorial", false);
+      restartTutorial();
+    }
+  }
+
+  /** 0 = tutorial off, 1 = learning the clicks, 2 = catches explained. */
+  private int tutorialPhase() {
+    if (!config.tutorial()) {
+      return 0;
+    }
+    int n = config.tutorialHarvests();
+    return n < TUTORIAL_LOOPS ? 1 : n < TUTORIAL_END ? 2 : 0;
+  }
+
+  private void note(String text, Color color, int until) {
+    noteText = text;
+    noteColor = color;
+    noteUntil = until;
+  }
+
+  @Subscribe
+  public void onMenuOptionClicked(net.runelite.api.events.MenuOptionClicked event) {
+    if (near && event.getId() == GATE_ID && "Open".equalsIgnoreCase(event.getMenuOption())) {
+      // the countdown starts now, counting the walk to the gate and through it
+      gatePending = true;
+      gateClickTick = lastTick;
+      gateTick = -1;
+    }
+    if (!near || !inside || tutorialPhase() != 1) {
+      return;
+    }
+    // what the numbers showed when you clicked
+    int shownTarget = targetSpot >= 0 ? targetSpot : spotIndex >= 0 ? spotIndex + 1 : -1;
+    int shownCount = countdown;
+    boolean recentZero = shownCount != 0 && lastTick - lastZeroTick <= 2;
+    net.runelite.api.MenuAction a = event.getMenuAction();
+    if (a == net.runelite.api.MenuAction.WALK) {
+      pendingWalk = true;
+      clickTick = lastTick;
+      clickTarget = shownTarget;
+      clickCountdown = shownCount;
+      clickRecentZero = recentZero;
+      return;
+    }
+    boolean object = a == net.runelite.api.MenuAction.GAME_OBJECT_FIRST_OPTION
+        || a == net.runelite.api.MenuAction.GAME_OBJECT_SECOND_OPTION
+        || a == net.runelite.api.MenuAction.GAME_OBJECT_THIRD_OPTION
+        || a == net.runelite.api.MenuAction.GAME_OBJECT_FOURTH_OPTION
+        || a == net.runelite.api.MenuAction.GAME_OBJECT_FIFTH_OPTION;
+    if (!object || event.getId() == GATE_ID) {
+      return;
+    }
+    if (event.getId() == HERBS_ID || event.getId() == TREE_ID) {
+      judge(SPOTS.length - 1, shownTarget, shownCount, recentZero, lastTick);
+    } else {
+      note("Please don't click anywhere other than the numbered tiles and the herbs.", Color.RED, lastTick + 10);
+    }
+  }
+
+  /** Where spot i's box is drawn: the herb patch itself for the herbs, otherwise the tile you stand on. */
+  private int[] shown(int i) {
+    return i == SPOTS.length - 1 && herbs() ? HERB_PATCH : spot(i);
+  }
+
+  private int spotAt(WorldPoint w) {
+    for (int i = 0; i < SPOTS.length; i++) {
+      if (same(spot(i), w)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private void judge(int clicked, int shownTarget, int shownCount, boolean recentZero, int tick) {
+    if (clicked == shownTarget && shownCount == 0) {
+      lastVerdict = "ok";
+      noteText = null;
+    } else if (clicked != shownTarget && shownTarget >= 0 && !recentZero) {
+      lastVerdict = "early:" + Math.max(shownCount, 1);
+      String name = shownTarget == SPOTS.length - 1 ? (herbs() ? "the herbs" : "the tree") : "spot " + shownTarget;
+      note("Click " + name + " (the yellow box) when it is AT 0.", Color.YELLOW, tick + 10);
+    } else if (recentZero) {
+      lastVerdict = "late";
+    } else {
+      lastVerdict = "early:" + Math.max(shownCount, 1);
+    }
+  }
+
+  @Subscribe
+  public void onChatMessage(net.runelite.api.events.ChatMessage event) {
+    if (!near || event.getType() != net.runelite.api.ChatMessageType.GAMEMESSAGE) {
+      return;
+    }
+    String m = event.getMessage();
+    int phase = tutorialPhase();
+    if (phase == 0) {
+      return;
+    }
+    if (m.contains("spotted by an elemental") && phase == 1) {
+      if (lastVerdict == null) {
+        note("Caught. Only click the numbered tiles when they are AT 0.", Color.RED, Integer.MAX_VALUE);
+      } else if (lastVerdict.equals("late")) {
+        note("You clicked too late: click when the number is AT 0, not after it.", Color.RED, Integer.MAX_VALUE);
+      } else if (lastVerdict.startsWith("early:")) {
+        String n = lastVerdict.substring(6);
+        note("You were too early: don't click when it is at " + n + ", click when it is AT 0.", Color.RED, Integer.MAX_VALUE);
+      } else {
+        note("Caught even though you clicked AT 0. That is rare: just try again.", Color.ORANGE, Integer.MAX_VALUE);
+      }
+      lastVerdict = null;
+    } else if (m.contains("elemental force emanating")) {
+      int n = config.tutorialHarvests() + 1;
+      configManager.setConfiguration("springGardenHelper", "tutorialHarvests", n);
+      if (n == TUTORIAL_LOOPS) {
+        configManager.setConfiguration("springGardenHelper", "catchToImprove", true);
+      }
+      if (n >= TUTORIAL_END) {
+        configManager.setConfiguration("springGardenHelper", "tutorial", false);
+        farewell = true;
+        farewellOutside = false;
+      }
+      lastVerdict = null;
+      if (n < TUTORIAL_LOOPS) {
+        note("Well done! " + n + "/" + TUTORIAL_LOOPS, Color.GREEN, lastTick + 15);
+      } else {
+        noteText = null;
+      }
+    }
+  }
+
+  private class TutorialPanel extends net.runelite.client.ui.overlay.OverlayPanel {
+    TutorialPanel() {
+      setPosition(OverlayPosition.TOP_LEFT);
+      panelComponent.setBackgroundColor(new Color(40, 35, 28, 240)); // nearly solid, easier to read
+    }
+
+    @Override
+    public Dimension render(Graphics2D g) {
+      int phase = tutorialPhase();
+      if (!near || (phase == 0 && !farewell)) {
+        return null;
+      }
+      panelComponent.setPreferredSize(new Dimension(230, 0));
+      panelComponent.getChildren().add(net.runelite.client.ui.overlay.components.TitleComponent.builder()
+          .text("Spring Garden tutorial").color(Color.ORANGE).build());
+      if (phase == 0) {
+        line("You've finished the tutorial. Good luck!", Color.GREEN);
+        return super.render(g);
+      }
+      if (phase == 1) {
+        line(inside ? "Click on the numbered tiles, and at the end the herbs themselves, when they are AT 0."
+            : "Click the gate to start.", Color.WHITE);
+        line("Picked: " + config.tutorialHarvests() + "/" + TUTORIAL_LOOPS, Color.LIGHT_GRAY);
+        if (noteText != null && lastTick <= noteUntil) {
+          line(noteText, noteColor);
+        }
+      } else {
+        line("Now that you understand how this works, the world improver setting has been enabled. The plugin will"
+            + " now tell you to get caught on purpose 1 or 2 times to improve the world. Click on the purple"
+            + " squares when you see them and you're next to them.", Color.WHITE);
+        line("This setting can be turned off in the plugin settings.", Color.LIGHT_GRAY);
+      }
+      if (phase == 1 && !passedGate && config.tutorialHarvests() == 0) {
+        line("Run must be enabled at all times when moving.", Color.YELLOW);
+        line("Type ::skip to skip the tutorial.", Color.GRAY);
+      }
+      return super.render(g);
+    }
+
+    private void line(String text, Color color) {
+      panelComponent.getChildren().add(net.runelite.client.ui.overlay.components.LineComponent.builder()
+          .left(text).leftColor(color).build());
+    }
+  }
+
+  // ---------- debug log ----------
+
+  private java.io.PrintWriter logOut;
+
+  /** One line per tick (only with the "Debug log" setting on), for working out timing problems. */
+  private void log(int tick, WorldPoint here) {
+    if (!config.debugLog()) {
+      closeLog();
+      return;
+    }
+    try {
+      if (logOut == null) {
+        java.io.File dir = new java.io.File(net.runelite.client.RuneLite.RUNELITE_DIR, "spring-garden-helper");
+        dir.mkdirs();
+        String name = "spring-plugin-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date()) + ".csv";
+        logOut = new java.io.PrintWriter(new java.io.FileWriter(new java.io.File(dir, name)), true);
+        logOut.println("tick,me,spot,early,target,countdown,offsets,quality");
+      }
+      StringBuilder o = new StringBuilder();
+      for (int e = 0; e < 8; e++) {
+        o.append(e == 0 ? "" : " ").append(known[e] ? String.valueOf(mod(offset[e], LOOPS[e].length)) : stuck[e] ? "s" : "?");
+      }
+      logOut.println(tick + "," + here.getX() + " " + here.getY() + "," + spotIndex + "," + early + "," + targetSpot + ","
+          + countdown + "," + o + "," + (quality < 0 ? "?" : String.valueOf(Math.round(quality))));
+    } catch (java.io.IOException ex) {
+      closeLog();
+    }
+  }
+
+  private void closeLog() {
+    if (logOut != null) {
+      logOut.close();
+      logOut = null;
     }
   }
 
@@ -369,7 +806,7 @@ public class SpringGardenHelperPlugin extends Plugin {
       out[step[1]] = click;
       b = click + step[2];
       int s = step[1];
-      step = s < legCount() ? decide(s, b) : null;
+      step = s < legCount() && s < cap ? decide(s, b) : null;
     }
     return d;
   }
@@ -379,28 +816,23 @@ public class SpringGardenHelperPlugin extends Plugin {
    * ticks the run takes}, or null if nothing is safe within 300 ticks.
    */
   private int[] decide(int s, int base) {
-    int k = firstSafe(s, 1, base, 300);
+    int[][][] p = legs(false);
+    int[][][] m = legs(true);
+    int k = firstSafe(p[s], m[s], base, 300);
     int target = s + 1;
-    int len = legs(false)[s].length;
-    if (config.skips() && s == 0) {
+    int len = p[s].length;
+    if (true) {
+      // a skip wins when you can set off no later than for the next spot alone
       int limit = k < 0 ? 300 : k;
-      for (int j = 0; j <= limit; j++) {
-        if (legSafe(START_TO_2, START_TO_2_MID, base + 1 + j)) {
-          k = j;
-          target = 2;
-          len = START_TO_2.length;
-          break;
+      for (Move mv : skipsFrom(s)) {
+        if (mv.to > cap) {
+          continue;
         }
-      }
-    }
-    if (config.skips() && s >= FIRST_SKIP_SPOT) {
-      int limit = k < 0 ? 300 : k;
-      for (int n = legCount() - s; n >= 2; n--) {
-        int j = firstSafe(s, n, base, limit);
+        int j = firstSafe(mv.path, mv.mid, base, limit);
         if (j >= 0) {
           k = j;
-          target = s + n;
-          len = joined(legs(false), s, n).length;
+          target = mv.to;
+          len = mv.path.length;
           break;
         }
       }
@@ -413,6 +845,15 @@ public class SpringGardenHelperPlugin extends Plugin {
    * otherwise estimated from the distance (running covers 2 tiles a tick).
    */
   private int ticksToArrive(int to, WorldPoint here) {
+    for (Move mv : allSkips()) {
+      if (mv.to == to) {
+        for (int j = 0; j < mv.path.length; j++) {
+          if (same(mv.path[j], here)) {
+            return mv.path.length - 1 - j;
+          }
+        }
+      }
+    }
     for (int from = 0; from < to; from++) {
       int[][] path = joined(legs(false), from, to - from);
       for (int j = 0; j < path.length; j++) {
@@ -421,22 +862,13 @@ public class SpringGardenHelperPlugin extends Plugin {
         }
       }
     }
-    if (to == 2) {
-      for (int j = 0; j < START_TO_2.length; j++) {
-        if (same(START_TO_2[j], here)) {
-          return START_TO_2.length - 1 - j;
-        }
-      }
-    }
     int[] p = spot(to);
     int d = Math.max(Math.abs(p[0] - here.getX()), Math.abs(p[1] - here.getY()));
     return (d + 1) / 2;
   }
 
-  /** Ticks to wait before a move over `count` legs from spot `from` is safe, up to `limit`, or -1. */
-  private int firstSafe(int from, int count, int tick, int limit) {
-    int[][] path = joined(legs(false), from, count);
-    int[][] mid = joined(legs(true), from, count);
+  /** Ticks to wait before running this path is safe, up to `limit`, or -1. */
+  private int firstSafe(int[][] path, int[][] mid, int tick, int limit) {
     for (int k = 0; k <= limit; k++) {
       if (legSafe(path, mid, tick + 1 + k)) {
         return k;
@@ -456,6 +888,8 @@ public class SpringGardenHelperPlugin extends Plugin {
   private java.util.Map<String, Integer> tableLen;
   private boolean tablesHerbs;
   private int[] qualityOffsets;
+  /** The settings the quality was worked out with, so changing them updates it right away. */
+  private String qualitySettings;
   private int qualityAt = -1000;
   private double quality = -1;
   private int catchElemental = -1;
@@ -466,15 +900,14 @@ public class SpringGardenHelperPlugin extends Plugin {
     tables = new java.util.HashMap<>();
     tableLen = new java.util.HashMap<>();
     tablesHerbs = herbs();
-    int n = legCount();
-    for (int a = 0; a < n; a++) {
-      for (int b = a + 1; b <= n; b++) {
-        if (b == a + 1 || a >= FIRST_SKIP_SPOT) {
-          addTable(a + "-" + b, joined(legs(false), a, b - a), joined(legs(true), a, b - a));
-        }
-      }
+    int[][][] p = legs(false);
+    int[][][] m = legs(true);
+    for (int a = 0; a < legCount(); a++) {
+      addTable(a + "-" + (a + 1), p[a], m[a]);
     }
-    addTable("d", START_TO_2, START_TO_2_MID);
+    for (Move mv : allSkips()) {
+      addTable(mv.key(), mv.path, mv.mid);
+    }
   }
 
   private void addTable(String key, int[][] path, int[][] mid) {
@@ -525,23 +958,14 @@ public class SpringGardenHelperPlugin extends Plugin {
     int k = tFirst(key, base, off, 300);
     int target = s + 1;
     int len = tableLen.get(key);
-    if (config.skips() && s == 0) {
-      int j = tFirst("d", base, off, k < 0 ? 300 : k);
-      if (j >= 0) {
-        k = j;
-        target = 2;
-        len = tableLen.get("d");
-      }
-    }
-    if (config.skips() && s >= FIRST_SKIP_SPOT) {
+    if (true) {
       int limit = k < 0 ? 300 : k;
-      for (int n = legCount() - s; n >= 2; n--) {
-        String kk = s + "-" + (s + n);
-        int j = tFirst(kk, base, off, limit);
+      for (Move mv : skipsFrom(s)) {
+        int j = tFirst(mv.key(), base, off, limit);
         if (j >= 0) {
           k = j;
-          target = s + n;
-          len = tableLen.get(kk);
+          target = mv.to;
+          len = tableLen.get(mv.key());
           break;
         }
       }
@@ -589,17 +1013,24 @@ public class SpringGardenHelperPlugin extends Plugin {
     for (int e = 0; e < 8; e++) {
       off[e] = mod(offset[e], LOOPS[e].length);
     }
-    if (qualityOffsets != null && java.util.Arrays.equals(qualityOffsets, off) && tick - qualityAt < 200) {
+    String settings = config.catchToImprove() + "/" + config.catchTarget();
+    if (qualityOffsets != null && java.util.Arrays.equals(qualityOffsets, off) && tick - qualityAt < 200
+        && settings.equals(qualitySettings)) {
       return;
     }
+    qualitySettings = settings;
     qualityOffsets = off;
     qualityAt = tick;
     quality = simulate(off);
     catchElemental = -1;
     catchQuality = -1;
-    if (quality > config.badWorld()) {
-      // Which elemental's catch helps most, averaged over the 1-5 tick hold a catch gives?
-      double best = quality - 4;
+    boolean want = config.catchToImprove()
+        ? Math.round(quality) > config.catchTarget().ticks
+        : quality > BAD_WORLD;
+    if (want) {
+      // Which elemental's catch helps most, averaged over the 1-5 tick hold a catch gives? With the option on, any
+      // catch expected to help counts (until the target); otherwise only one that saves a good few ticks.
+      double best = quality - (config.catchToImprove() ? 0.3 : 4);
       for (int e = 0; e < 8; e++) {
         double sum = 0;
         for (int d = 1; d <= 5; d++) {
@@ -629,16 +1060,25 @@ public class SpringGardenHelperPlugin extends Plugin {
 
         @Override
         public Color getTextColor() {
-          return quality <= config.goodWorld() ? Color.GREEN : quality <= config.badWorld() ? Color.YELLOW : Color.RED;
+          return quality <= GOOD_WORLD ? Color.GREEN : quality <= BAD_WORLD ? Color.YELLOW : Color.RED;
         }
 
         @Override
         public String getTooltip() {
           String q = "World quality: about " + Math.round(quality) + " ticks per loop";
-          if (quality <= config.goodWorld()) {
+          if (quality <= BAD_WORLD && catchSuggested()) {
+            return q + (quality <= GOOD_WORLD ? " (good)" : " (ok)") + ". Getting caught by the outlined elemental "
+                + (FIRST_ID + catchElemental) + " should bring it to about " + Math.round(catchQuality) + ".";
+          }
+          if (config.catchToImprove() && catchElemental < 0 && Math.round(quality) > config.catchTarget().ticks
+              && quality <= BAD_WORLD) {
+            return q + (quality <= GOOD_WORLD ? " (good)" : " (ok)")
+                + ". No catch is expected to help any more: hop if you want a better world.";
+          }
+          if (quality <= GOOD_WORLD) {
             return q + " (good)";
           }
-          if (quality <= config.badWorld()) {
+          if (quality <= BAD_WORLD) {
             return q + " (ok)";
           }
           if (catchElemental >= 0) {
@@ -650,6 +1090,17 @@ public class SpringGardenHelperPlugin extends Plugin {
       };
       infoBoxManager.addInfoBox(qualityBox);
     }
+  }
+
+  /** The spot to go to for the suggested catch, or -1 (none suggested, or no spot beside that elemental). */
+  private int catchSpot() {
+    return catchSuggested() ? CATCH_SPOT[catchElemental] : -1;
+  }
+
+  /** Whether to point out an elemental to get caught by (bad world, or the improve-the-world option). */
+  private boolean catchSuggested() {
+    return tutorialPhase() != 1 && config.worldQuality() && quality >= 0 && catchElemental >= 0
+        && (quality > BAD_WORLD || config.catchToImprove());
   }
 
   private static int[][] joined(int[][][] legs, int from, int count) {
@@ -754,7 +1205,7 @@ public class SpringGardenHelperPlugin extends Plugin {
         return null;
       }
       int tick = lastTick; // the tick the plan was made on; the game counter moves on before the plan is updated
-      if (catchElemental >= 0 && quality > config.badWorld()) {
+      if (catchSuggested()) {
         for (NPC npc : client.getTopLevelWorldView().npcs()) {
           if (npc != null && npc.getId() == FIRST_ID + catchElemental) {
             var hull = npc.getConvexHull();
@@ -782,6 +1233,23 @@ public class SpringGardenHelperPlugin extends Plugin {
           }
         }
       }
+      if (catchSpot() >= 0) {
+        tile(g, CATCH_TILE[catchElemental], Color.MAGENTA, "catch");
+      }
+      if (tutorialPhase() == 1 && !inside) {
+        tile(g, GATE, Color.YELLOW, "gate");
+      }
+      if (tutorialPhase() == 1 && config.tutorialHarvests() < ARROW_LOOPS) {
+        int next = targetSpot >= 0 ? targetSpot : spotIndex >= 0 ? spotIndex + 1 : -1;
+        if (!inside) {
+          arrow(g, GATE, 64, Color.GREEN); // on the gate itself, which stands on the east edge of that tile
+        } else if (next >= 0 && next < SPOTS.length && !early) {
+          // not while running: only once you stand on a spot, so it never jumps ahead of the countdown
+          int left = next == targetSpot && countdown >= 0 ? countdown : plan[next] >= 0 ? plan[next] - tick : -1;
+          Color c = left == 0 ? Color.GREEN : left >= 1 && left <= 4 ? Color.YELLOW : Color.RED;
+          arrow(g, shown(next), 0, c);
+        }
+      }
       // the safe spots, numbered; the next one to click stands out
       int next = targetSpot >= 0 ? targetSpot : spotIndex >= 0 ? spotIndex + 1 : -1;
       boolean herbs = herbs();
@@ -794,29 +1262,30 @@ public class SpringGardenHelperPlugin extends Plugin {
         boolean standingHere = same(spot(i), me0.getWorldLocation());
         String name = i == 0 ? "start" : i == SPOTS.length - 1 ? (herbs ? "herbs" : "tree") : String.valueOf(i);
         String label = standingHere ? null : name;
-        if (!standingHere && config.planNumbers() && plan[i] >= 0) {
+        if (!standingHere && true && plan[i] >= 0) {
           int left = i == targetSpot && countdown >= 0 ? countdown : plan[i] - tick;
           label = name + ": " + Math.max(0, left);
           if (left <= 0) {
             c = Color.GREEN;
           }
         }
-        tile(g, spot(i), c, label);
+        tile(g, shown(i), c, label);
       }
       {
         // the other route's final tile, with its own number
-        int[] other = herbs ? SPOTS[SPOTS.length - 1] : HERB_TILE;
+        int[] other = herbs ? SPOTS[SPOTS.length - 1] : HERB_PATCH;
         String name = herbs ? "tree" : "herbs";
         Color c = new Color(0, 200, 255, 120);
         String label = name;
-        if (config.planNumbers() && otherFinal >= 0) {
+        if (true && otherFinal >= 0) {
           int left = otherFinal - tick;
           label = name + ": " + Math.max(0, left);
           if (left <= 0) {
             c = Color.GREEN;
           }
         }
-        tile(g, other, c, same(other, me0.getWorldLocation()) ? null : label);
+        int[] stand = herbs ? SPOTS[SPOTS.length - 1] : HERB_TILE;
+        tile(g, other, c, same(stand, me0.getWorldLocation()) ? null : label);
       }
       Player me = client.getLocalPlayer();
       if (me == null) {
@@ -825,6 +1294,8 @@ public class SpringGardenHelperPlugin extends Plugin {
       String text = null;
       if (knownCount() < 8) {
         text = "Learning elementals " + knownCount() + "/8";
+      } else if (catchSpot() >= 0 && spotIndex == catchSpot() && !early) {
+        text = "Step onto the pink tile";
       } else if (spotIndex >= 0 && spotIndex < legCount()) {
         int goal = targetSpot >= 0 ? targetSpot : spotIndex + 1;
         String target = goal == SPOTS.length - 1 ? (herbs ? "THE HERBS" : "THE TREE") : "SPOT " + goal;
@@ -834,13 +1305,50 @@ public class SpringGardenHelperPlugin extends Plugin {
           text = countdown < 0 ? "Wait" : countdown == 0 ? "CLICK " + target : target.toLowerCase() + " in " + countdown;
         }
       }
+      Point line = null;
       if (text != null) {
         Point pt = me.getCanvasTextLocation(g, text, 220);
         if (pt != null) {
           OverlayUtil.renderTextLocation(g, pt, text, countdown == 0 ? Color.GREEN : Color.WHITE);
+          line = pt;
+        }
+      }
+      if (catchSuggested()) {
+        // a short line just above the instructions
+        String c = "Get caught on purpose";
+        Point pt = me.getCanvasTextLocation(g, c, 220);
+        if (pt != null) {
+          int y = line != null ? line.getY() - g.getFontMetrics().getHeight() - 2 : pt.getY();
+          OverlayUtil.renderTextLocation(g, new Point(pt.getX(), y), c, Color.MAGENTA);
         }
       }
       return null;
+    }
+
+    /**
+     * An arrow just above the tile on the screen, pointing straight down at its middle (red: 5+ ticks to go, yellow: 4-1, green: click now).
+     * dx moves it east in local units (128 = one tile).
+     */
+    private void arrow(Graphics2D g, int[] p, int dx, Color color) {
+      LocalPoint lp = LocalPoint.fromWorld(client, new WorldPoint(p[0], p[1], 0));
+      if (lp == null) {
+        return;
+      }
+      // the spot on the ground, then lifted straight up on the screen, so it looks the same from any camera angle
+      Point ground = Perspective.localToCanvas(client, lp.dx(dx), 0, 0);
+      if (ground == null) {
+        return;
+      }
+      int x = ground.getX();
+      int y = ground.getY() - 22;
+      java.awt.Polygon a = new java.awt.Polygon(
+          new int[] {x, x - 13, x - 5, x - 5, x + 5, x + 5, x + 13},
+          new int[] {y, y - 18, y - 18, y - 46, y - 46, y - 18, y - 18}, 7);
+      g.setColor(color);
+      g.fill(a);
+      g.setColor(Color.BLACK);
+      g.setStroke(new java.awt.BasicStroke(2));
+      g.draw(a);
     }
 
     private void tile(Graphics2D g, int[] p, Color c, String label) {

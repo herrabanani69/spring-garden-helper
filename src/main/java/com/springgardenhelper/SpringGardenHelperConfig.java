@@ -6,6 +6,26 @@ import net.runelite.client.config.ConfigItem;
 
 @ConfigGroup("springGardenHelper")
 public interface SpringGardenHelperConfig extends Config {
+  enum CatchTarget {
+    T62(62, "62 ticks"),
+    T60(60, "60 ticks"),
+    T58(58, "58 ticks"),
+    BEST(0, "As good as catches get");
+
+    final int ticks;
+    private final String label;
+
+    CatchTarget(int ticks, String label) {
+      this.ticks = ticks;
+      this.label = label;
+    }
+
+    @Override
+    public String toString() {
+      return label;
+    }
+  }
+
   enum Route {
     SQIRK,
     HERBS;
@@ -35,24 +55,6 @@ public interface SpringGardenHelperConfig extends Config {
   }
 
   @ConfigItem(
-      keyName = "skips",
-      name = "Suggest skipping spots",
-      description = "Tell you to click a later spot directly when that is just as quick and safe (from the start, and from spot 3 on).",
-      position = 3)
-  default boolean skips() {
-    return true;
-  }
-
-  @ConfigItem(
-      keyName = "planNumbers",
-      name = "Ticks on every spot",
-      description = "Plan the whole route ahead and show on each spot how many ticks until you should click it.",
-      position = 4)
-  default boolean planNumbers() {
-    return true;
-  }
-
-  @ConfigItem(
       keyName = "worldQuality",
       name = "World quality",
       description = "Show an infobox with the expected ticks per loop on this world (green good, yellow ok, red bad).",
@@ -62,29 +64,61 @@ public interface SpringGardenHelperConfig extends Config {
   }
 
   @ConfigItem(
-      keyName = "goodWorld",
-      name = "Good world (ticks)",
-      description = "Loops this fast or faster count as a good world.",
-      position = 6)
-  default int goodWorld() {
-    return 64;
-  }
-
-  @ConfigItem(
-      keyName = "badWorld",
-      name = "Bad world (ticks)",
-      description = "Loops slower than this count as a bad world: it suggests a catch or a hop.",
-      position = 7)
-  default int badWorld() {
-    return 70;
-  }
-
-  @ConfigItem(
       keyName = "sounds",
       name = "Countdown sounds",
       description = "Beep at 3, 2, 1 and a higher beep when it is time to click the next spot.",
       position = 2)
   default boolean sounds() {
     return true;
+  }
+
+  @ConfigItem(
+      keyName = "catchToImprove",
+      name = "Get caught to improve the world",
+      description = "Lead you to get caught by the elemental that speeds up the loop most, until the world reaches the target below. Stops when no catch is expected to help.",
+      position = 8)
+  default boolean catchToImprove() {
+    return true;
+  }
+
+  @ConfigItem(
+      keyName = "catchTarget",
+      name = "Catch target",
+      description = "Keep getting caught until the world loops this fast (ticks per loop). 60 is reached on about 4 in 5 worlds, usually in 1-2 catches; 58 on about 2 in 5.",
+      position = 9)
+  default CatchTarget catchTarget() {
+    return CatchTarget.T60;
+  }
+
+  @ConfigItem(
+      keyName = "tutorial",
+      name = "Tutorial",
+      description = "A short guided start: how to click the numbered tiles, then how catching on purpose works. Turns itself off after 6 picks.",
+      position = 11)
+  default boolean tutorial() {
+    return true;
+  }
+
+  @ConfigItem(
+      keyName = "restartTutorial",
+      name = "Restart tutorial",
+      description = "Tick to start the tutorial again from the beginning (it unticks itself). You can also type ::spring tutorial.",
+      position = 12)
+  default boolean restartTutorial() {
+    return false;
+  }
+
+  @ConfigItem(keyName = "tutorialHarvests", name = "", description = "", hidden = true)
+  default int tutorialHarvests() {
+    return 0;
+  }
+
+  @ConfigItem(
+      keyName = "debugLog",
+      name = "Debug log",
+      description = "Write one line per tick to .runelite/spring-garden-helper (for reporting timing problems).",
+      position = 10)
+  default boolean debugLog() {
+    return false;
   }
 }

@@ -4,6 +4,8 @@ For early-game ironmen who want Herblore XP, or herbs for quests, before herb ru
 
 The plugin tracks the elementals and counts down to the tick to click each spot, so a run takes about six clicks. It plans the route to both the herbs and the sq'irk tree at once, skips spots when it's safe, and shows a world quality infobox. If this world's elemental timings are slow, it outlines an elemental to get caught by to fix them, or tells you to hop.
 
+New users get a short tutorial on their first picks. Type ::skip to skip it.
+
 Estimated rates with banking (2 clean herbs per pick):
 
 - Herbs: about 130-190 per hour
