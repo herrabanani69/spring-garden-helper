@@ -112,13 +112,4 @@ public interface SpringGardenHelperConfig extends Config {
   default int tutorialHarvests() {
     return 0;
   }
-
-  @ConfigItem(
-      keyName = "debugLog",
-      name = "Debug log",
-      description = "Write one line per tick to .runelite/spring-garden-helper (for reporting timing problems).",
-      position = 10)
-  default boolean debugLog() {
-    return false;
-  }
 }

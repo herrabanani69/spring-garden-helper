@@ -290,7 +290,6 @@ public class SpringGardenHelperPlugin extends Plugin {
     resetWorld();
     near = false;
     sight.clear();
-    closeLog();
   }
 
   /** A new world has the elementals at other points in their loops: forget what we learned and show "?". */
@@ -455,7 +454,6 @@ public class SpringGardenHelperPlugin extends Plugin {
     if (config.sounds() && countdown >= 0 && countdown <= 3) {
       client.playSoundEffect(countdown == 0 ? SOUND_HIGH : SOUND_LOW);
     }
-    log(tick, here);
   }
 
   // ---------- tutorial ----------
@@ -683,42 +681,6 @@ public class SpringGardenHelperPlugin extends Plugin {
     private void line(String text, Color color) {
       panelComponent.getChildren().add(net.runelite.client.ui.overlay.components.LineComponent.builder()
           .left(text).leftColor(color).build());
-    }
-  }
-
-  // ---------- debug log ----------
-
-  private java.io.PrintWriter logOut;
-
-  /** One line per tick (only with the "Debug log" setting on), for working out timing problems. */
-  private void log(int tick, WorldPoint here) {
-    if (!config.debugLog()) {
-      closeLog();
-      return;
-    }
-    try {
-      if (logOut == null) {
-        java.io.File dir = new java.io.File(net.runelite.client.RuneLite.RUNELITE_DIR, "spring-garden-helper");
-        dir.mkdirs();
-        String name = "spring-plugin-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date()) + ".csv";
-        logOut = new java.io.PrintWriter(new java.io.FileWriter(new java.io.File(dir, name)), true);
-        logOut.println("tick,me,spot,early,target,countdown,offsets,quality");
-      }
-      StringBuilder o = new StringBuilder();
-      for (int e = 0; e < 8; e++) {
-        o.append(e == 0 ? "" : " ").append(known[e] ? String.valueOf(mod(offset[e], LOOPS[e].length)) : stuck[e] ? "s" : "?");
-      }
-      logOut.println(tick + "," + here.getX() + " " + here.getY() + "," + spotIndex + "," + early + "," + targetSpot + ","
-          + countdown + "," + o + "," + (quality < 0 ? "?" : String.valueOf(Math.round(quality))));
-    } catch (java.io.IOException ex) {
-      closeLog();
-    }
-  }
-
-  private void closeLog() {
-    if (logOut != null) {
-      logOut.close();
-      logOut = null;
     }
   }
 
